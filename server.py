@@ -35,6 +35,7 @@ class UserPreferences(BaseModel):
     budget: int
     personality: Optional[str] = ""
     session_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    api_key: str
 
 
 class Gift(BaseModel):
@@ -54,6 +55,7 @@ class UserGiftIdea(BaseModel):
     gift_idea: str
     session_id: str
     user_preferences: UserPreferences
+    api_key: str
 
 
 class GiftEvaluation(BaseModel):
@@ -69,10 +71,9 @@ class RegenerateRequest(BaseModel):
 
 
 # Helper function to interact with Gemini
-async def get_gift_recommendations(preferences: UserPreferences) -> List[Gift]:
+async def get_gift_recommendations(preferences: UserPreferences, api_key: str) -> List[Gift]:
     """Generate TOP 4 gift recommendations using Gemini 3 Flash"""
 
-    api_key = os.environ.get('GEMINI_API_KEY')
     genai.configure(api_key=api_key)
 
     system_instruction = """You are a Valentine's Day gift expert with deep emotional intelligence.
@@ -166,10 +167,9 @@ Return ONLY the JSON response, no additional text."""
         ]
 
 
-async def evaluate_gift_idea(idea: str, preferences: UserPreferences) -> GiftEvaluation:
+async def evaluate_gift_idea(idea: str, preferences: UserPreferences, api_key: str) -> GiftEvaluation:
     """Evaluate user's gift idea and suggest improvements"""
 
-    api_key = os.environ.get('GEMINI_API_KEY')
     genai.configure(api_key=api_key)
 
     system_instruction = """You are a Valentine's Day gift critic with honest, constructive feedback.
@@ -233,12 +233,16 @@ async def root():
 async def generate_gifts(preferences: UserPreferences):
     """Generate TOP 4 gift recommendations"""
     try:
-        gifts = await get_gift_recommendations(preferences)
+        # Validate API key is provided
+        if not preferences.api_key or not preferences.api_key.strip():
+            raise HTTPException(status_code=400, detail="API key is required")
+
+        gifts = await get_gift_recommendations(preferences, preferences.api_key)
 
         # Store in database
         doc = {
             "session_id": preferences.session_id,
-            "preferences": preferences.model_dump(),
+            "preferences": preferences.model_dump(exclude={"api_key"}),  # Don't store API key
             "gifts": [gift.model_dump() for gift in gifts],
             "created_at": datetime.now(timezone.utc).isoformat()
         }
@@ -248,8 +252,16 @@ async def generate_gifts(preferences: UserPreferences):
             gifts=gifts,
             session_id=preferences.session_id
         )
+    except HTTPException:
+        raise
     except Exception as e:
-        logging.error(f"Error generating gifts: {e}")
+        error_msg = str(e)
+        logging.error(f"Error generating gifts: {error_msg}")
+
+        # Check for quota exhaustion
+        if "quota" in error_msg.lower() or "429" in error_msg or "resource_exhausted" in error_msg.lower():
+            raise HTTPException(status_code=429, detail="API quota exhausted. Please update your API key.")
+
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -257,7 +269,11 @@ async def generate_gifts(preferences: UserPreferences):
 async def evaluate_user_gift(idea: UserGiftIdea):
     """Evaluate user's own gift idea"""
     try:
-        evaluation = await evaluate_gift_idea(idea.gift_idea, idea.user_preferences)
+        # Validate API key is provided
+        if not idea.api_key or not idea.api_key.strip():
+            raise HTTPException(status_code=400, detail="API key is required")
+
+        evaluation = await evaluate_gift_idea(idea.gift_idea, idea.user_preferences, idea.api_key)
 
         # Store evaluation
         doc = {
@@ -269,8 +285,16 @@ async def evaluate_user_gift(idea: UserGiftIdea):
         await db.gift_evaluations.insert_one(doc)
 
         return evaluation
+    except HTTPException:
+        raise
     except Exception as e:
-        logging.error(f"Error evaluating gift: {e}")
+        error_msg = str(e)
+        logging.error(f"Error evaluating gift: {error_msg}")
+
+        # Check for quota exhaustion
+        if "quota" in error_msg.lower() or "429" in error_msg or "resource_exhausted" in error_msg.lower():
+            raise HTTPException(status_code=429, detail="API quota exhausted. Please update your API key.")
+
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -278,17 +302,21 @@ async def evaluate_user_gift(idea: UserGiftIdea):
 async def regenerate_gifts(request: RegenerateRequest):
     """Regenerate gift recommendations"""
     try:
+        # Validate API key is provided
+        if not request.user_preferences.api_key or not request.user_preferences.api_key.strip():
+            raise HTTPException(status_code=400, detail="API key is required")
+
         # Create new session ID for regeneration
         new_preferences = request.user_preferences.model_copy()
         new_preferences.session_id = f"{request.session_id}_regen_{uuid.uuid4()}"
 
-        gifts = await get_gift_recommendations(new_preferences)
+        gifts = await get_gift_recommendations(new_preferences, new_preferences.api_key)
 
         # Store in database
         doc = {
             "session_id": new_preferences.session_id,
             "original_session": request.session_id,
-            "preferences": new_preferences.model_dump(),
+            "preferences": new_preferences.model_dump(exclude={"api_key"}),  # Don't store API key
             "gifts": [gift.model_dump() for gift in gifts],
             "created_at": datetime.now(timezone.utc).isoformat()
         }
@@ -298,8 +326,16 @@ async def regenerate_gifts(request: RegenerateRequest):
             gifts=gifts,
             session_id=new_preferences.session_id
         )
+    except HTTPException:
+        raise
     except Exception as e:
-        logging.error(f"Error regenerating gifts: {e}")
+        error_msg = str(e)
+        logging.error(f"Error regenerating gifts: {error_msg}")
+
+        # Check for quota exhaustion
+        if "quota" in error_msg.lower() or "429" in error_msg or "resource_exhausted" in error_msg.lower():
+            raise HTTPException(status_code=429, detail="API quota exhausted. Please update your API key.")
+
         raise HTTPException(status_code=500, detail=str(e))
 
 
